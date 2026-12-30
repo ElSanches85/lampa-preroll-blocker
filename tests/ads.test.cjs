@@ -97,3 +97,21 @@ test('unsupported Blob URLs fail open instead of breaking requests', () => {
     new s.window.XMLHttpRequest().open('GET', '/api/ad/get/preroll', true);
     assert.equal(s.calls[0][1], '/api/ad/get/preroll');
 });
+ 
+test('blocks both ad SDK promises, passes other scripts and restores loader', async () => {
+    const s = setup();
+    const w = s.window;
+    const loader = (...args) => s.calls.push(args);
+    const utils = w.Lampa.Utils = { putScriptAsync: loader };
+    const fresh = { ...w, LampaPrerollBlocker: undefined };
+    vm.runInNewContext(code, { window: fresh, console });
+    const load = url => new Promise((ok, fail) => utils.putScriptAsync([url], false, fail, ok));
+    await assert.rejects(load('https://cdn.example/lampa/vender/vast/vast.js'), /blocked/);
+    await assert.rejects(load('https://imasdk.googleapis.com/js/sdkloader/ima3.js'), /blocked/);
+    for (const url of ['https://other.example/js/sdkloader/ima3.js', '/player.js', '/vender/vast/vast.js.map'])
+        utils.putScriptAsync([url], false, () => {}, () => {});
+    assert.equal(s.calls.length, 3);
+    assert.equal(fresh.LampaPrerollBlocker.status().sdk, 2);
+    fresh.LampaPrerollBlocker.disable();
+    assert.equal(utils.putScriptAsync, loader);
+});
