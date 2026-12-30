@@ -115,3 +115,61 @@ test('blocks both ad SDK promises, passes other scripts and restores loader', as
     fresh.LampaPrerollBlocker.disable();
     assert.equal(utils.putScriptAsync, loader);
 });
+
+test('log is bounded, private, copied and clearable', () => {
+    const s = setup(), api = s.window.LampaPrerollBlocker;
+    for (let i=0; i<70; i++) s.listeners.create({data:{vast_url:'secret',title:'private'}});
+    assert.equal(api.status().blocked,70);
+    assert.equal(api.log().length,50);
+    assert.doesNotMatch(api.log().join(),/secret|private/);
+    api.log().pop();
+    assert.equal(api.log().length,50);
+    api.clearLog();
+    assert.equal(api.log().length,0);
+});
+
+test('preloaded SDKs are intercepted only in the preroll container', () => {
+    const s = setup(), w=s.window;
+    function SDK() {}
+    w.VASTPlayer=SDK;
+    w.google={ima:{AdDisplayContainer:SDK}};
+    s.listeners.create({data:{}});
+    for (const Constructor of [w.VASTPlayer,w.google.ima.AdDisplayContainer]) {
+        assert.ok(new Constructor({}) instanceof SDK);
+        assert.throws(()=>new Constructor({classList:{contains:x=>x==='ad-video-block__vast'}}),/blocked/);
+    }
+    assert.equal(w.LampaPrerollBlocker.status().blocked,2);
+    w.LampaPrerollBlocker.disable();
+    assert.equal(w.VASTPlayer,SDK);
+    assert.equal(w.google.ima.AdDisplayContainer,SDK);
+});
+
+test('exact VAST requests only, including XHR',async()=>{
+    const s=setup(), w=s.window;
+    const url='https://pubads.g.doubleclick.net/gampad/ads?output=vast4';
+    assert.match(await (await w.fetch(url)).text(),/<VAST/);
+    new w.XMLHttpRequest().open('GET','https://an.yandex.ru/meta/123?format=vast');
+    assert.match(s.calls[0][1],/^blob:/);
+    assert.equal(await w.fetch(url,{method:'POST'}),'native');
+    assert.equal(await w.fetch(url.replace('.net','.net.example')),'native');
+    assert.equal(w.LampaPrerollBlocker.status().vastRequests,2);
+});
+
+test('HLS markers observed without changing content, UI detection stops on disable',async()=>{
+    const playlist='#EXTM3U\n#EXT-X-CUE-OUT:30\nsecret.ts';
+    let callback, disconnected=false;
+    const window={URL,location:{href:'https://test.example'},document:{body:{}},
+        MutationObserver:class {constructor(fn){callback=fn} observe(){} disconnect(){disconnected=true}},
+        fetch:async()=>new Response(playlist,{headers:{'content-length':String(playlist.length)}})};
+    vm.runInNewContext(code,{window});
+    const api=window.LampaPrerollBlocker;
+    const response=await window.fetch('/secret.m3u8');
+    assert.equal(await response.text(),playlist);
+    await new Promise(resolve=>setTimeout(resolve,30));
+    assert.equal(api.status().hlsMarkers,1);
+    callback([{addedNodes:[{classList:{contains:n=>n==='ad-preroll'}}]}]);
+    assert.equal(api.status().adElements,1);
+    assert.doesNotMatch(api.log().join(),/secret/);
+    api.disable();
+    assert.ok(disconnected);
+});
